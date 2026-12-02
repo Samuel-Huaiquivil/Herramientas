@@ -1,3 +1,14 @@
+> ## ⚠️ OBSOLETO desde la Fase 3
+>
+> Esta guía instala PostgreSQL **dentro de la misma EC2**, que es justo lo que
+> la Actividad 5 prohíbe: pide la base separada en RDS.
+>
+> - Para la base de datos, usa **`AWS_RDS.md`**.
+> - Los pasos 1 a 7 (sistema, swap, paquetes, usuario, gunicorn, nginx) siguen
+>   sirviendo; **sáltate todo lo que instale o configure PostgreSQL local**.
+> - Esta guía se reescribe completa en la Fase 3c, cuando desplegemos contra
+>   RDS y S3.
+
 # Despliegue en una sola instancia EC2 (Ubuntu 22.04/24.04)
 
 App (Django + gunicorn + nginx) y PostgreSQL conviven en la misma máquina.

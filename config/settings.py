@@ -72,6 +72,20 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "config.wsgi.application"
 
+# --- Base de datos (Actividad 5) ---
+# Cifrado EN TRÁNSITO: sslmode controla si la conexión a PostgreSQL va cifrada.
+#   prefer      : usa TLS si el servidor lo ofrece, pero acepta texto plano (default local)
+#   require     : exige TLS, pero NO valida el certificado -> vulnerable a man-in-the-middle
+#   verify-full : exige TLS, valida el certificado contra la CA y que el nombre
+#                 del host coincida. Es el valor correcto contra RDS.
+# verify-full necesita el bundle de CAs de RDS en DB_SSLROOTCERT.
+# El cifrado EN REPOSO es otra cosa: se activa al crear la instancia RDS y no
+# se configura desde aquí.
+DB_OPCIONES = {"sslmode": os.getenv("DB_SSLMODE", "prefer")}
+_ca = os.getenv("DB_SSLROOTCERT", "").strip()
+if _ca:
+    DB_OPCIONES["sslrootcert"] = _ca
+
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
@@ -80,6 +94,8 @@ DATABASES = {
         "PASSWORD": os.getenv("DB_PASSWORD", ""),
         "HOST": os.getenv("DB_HOST", "localhost"),
         "PORT": os.getenv("DB_PORT", "5432"),
+        "OPTIONS": DB_OPCIONES,
+        "CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "60")),
     }
 }
 
