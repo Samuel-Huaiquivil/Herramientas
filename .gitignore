@@ -1,0 +1,14 @@
+venv/
+.venv/
+__pycache__/
+*.pyc
+.env
+staticfiles/
+*.log
+.DS_Store
+
+# Análisis estático y cobertura
+.scannerwork/
+coverage.xml
+.coverage
+*.bak

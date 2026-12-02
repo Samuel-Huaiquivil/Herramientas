@@ -1,0 +1,243 @@
+{% extends "base.html" %}
+{% comment %}
+Actividad 1: esta pantalla NO se renderiza en el servidor. Django solo entrega el
+esqueleto HTML y todo el contenido de la tabla lo pide el JavaScript a la API REST
+en /api/activos/ con JSON y un token JWT en el header Authorization.
+El panel "Registro de llamadas" deja a la vista el método y el código HTTP de cada
+petición, para poder demostrarlo sin abrir las herramientas del navegador.
+{% endcomment %}
+{% block content %}
+<h2>Activos <span class="badge" title="Los datos de esta tabla vienen de /api/activos/">vía API REST</span></h2>
+
+<div class="card">
+  <div style="display:flex; gap:.6rem; flex-wrap:wrap; align-items:center;">
+    <input id="f-q" placeholder="Buscar código o nombre" value="{{ q }}">
+    <select id="f-estado">
+      <option value="">Todos los estados</option>
+      {% for valor, label in estados %}<option value="{{ valor }}" {% if valor == estado_actual %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+    <button class="btn" id="f-buscar" type="button">Filtrar</button>
+    {% if perms.inventario.add_activo %}<a class="btn sec" href="{% url 'activo_nuevo' %}">Nuevo activo</a>{% endif %}
+  </div>
+</div>
+
+<div id="aviso" class="msg error" style="display:none"></div>
+
+<div class="card">
+  <table>
+    <thead>
+      <tr><th>Código</th><th>Nombre</th><th>Categoría</th><th>Estado</th><th>Horas</th><th>Tarifa/día</th></tr>
+    </thead>
+    <tbody id="filas">
+      <tr><td colspan="6" class="muted">Cargando desde la API&hellip;</td></tr>
+    </tbody>
+  </table>
+  <p id="paginacion" style="display:none">
+    <button class="btn sec" id="p-ant" type="button">« Anterior</button>
+    <span id="p-info" class="muted"></span>
+    <button class="btn sec" id="p-sig" type="button">Siguiente »</button>
+  </p>
+</div>
+
+<div class="card">
+  <strong>Registro de llamadas a la API</strong>
+  <p class="muted" style="margin:.2rem 0 .6rem">Evidencia de la integración frontend ↔ API ↔ base de datos.</p>
+  <pre id="log" style="margin:0; font-size:.82rem; max-height:11rem; overflow:auto; background:#f8f9fb; padding:.6rem; border-radius:6px"></pre>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  const CSRF = "{{ csrf_token }}";
+  const PUEDE_EDITAR = {% if perms.inventario.change_activo %}true{% else %}false{% endif %};
+  const log = document.getElementById("log");
+  const aviso = document.getElementById("aviso");
+  let token = null;              // solo en memoria: no se guarda en localStorage
+  let urlActual = "/api/activos/";
+
+  const anotar = (texto, error = false) => {
+    const hora = new Date().toLocaleTimeString("es-CL");
+    log.textContent += `[${hora}] ${error ? "✗" : "✓"} ${texto}\n`;
+    log.scrollTop = log.scrollHeight;
+  };
+
+  const mostrarAviso = (texto) => {
+    aviso.textContent = texto;
+    aviso.style.display = texto ? "block" : "none";
+  };
+
+  // 1. Pedir el JWT usando la sesión ya iniciada (requiere el token CSRF).
+  async function pedirToken() {
+    const r = await fetch("/api/token/session/", {
+      method: "POST",
+      headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
+      body: "{}",
+    });
+    anotar(`POST /api/token/session/ → ${r.status}`, !r.ok);
+    if (!r.ok) throw new Error("No se pudo obtener el token JWT.");
+    token = (await r.json()).access;
+    anotar(`JWT recibido (${token.length} caracteres, expira en 30 min)`);
+  }
+
+  // 2. Llamar a la API con el token; si caducó (401), pedir otro y reintentar una vez.
+  async function api(url, opciones = {}, reintentar = true) {
+    if (!token) await pedirToken();
+    const r = await fetch(url, {
+      ...opciones,
+      headers: {
+        ...(opciones.headers || {}),
+        "Authorization": "Bearer " + token,
+        "Content-Type": "application/json",
+      },
+    });
+    anotar(`${opciones.method || "GET"} ${url} → ${r.status} ${r.statusText}`, !r.ok);
+    if (r.status === 401 && reintentar) {
+      token = null;
+      return api(url, opciones, false);
+    }
+    return r;
+  }
+
+  const dinero = (v) => "$" + Math.round(Number(v)).toLocaleString("es-CL");
+
+  // --- Construcción del DOM sin innerHTML ---
+  // Los valores vienen de la base de datos y los escribe el usuario, así que se
+  // insertan con textContent: el navegador los trata como TEXTO y nunca como
+  // HTML. Interpolarlos en innerHTML sería un XSS almacenado (un activo llamado
+  // "<img src=x onerror=...>" ejecutaría código en el navegador de cualquiera
+  // que abriera esta lista).
+  const celda = (fila, texto) => {
+    const td = document.createElement("td");
+    td.textContent = texto === null || texto === undefined ? "" : String(texto);
+    fila.appendChild(td);
+    return td;
+  };
+
+  const mensajeFila = (texto, clase) => {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    td.className = clase;
+    td.textContent = texto;
+    tr.appendChild(td);
+    return tr;
+  };
+
+  function filaActivo(a) {
+    const tr = document.createElement("tr");
+
+    const tdCodigo = document.createElement("td");
+    const enlace = document.createElement("a");
+    enlace.href = "/activos/" + encodeURIComponent(a.id) + "/";
+    enlace.textContent = a.codigo;
+    tdCodigo.appendChild(enlace);
+    tr.appendChild(tdCodigo);
+
+    const tdNombre = celda(tr, a.nombre);
+    if (a.mantenimiento_vencido) {
+      const alerta = document.createElement("span");
+      alerta.className = "alerta";
+      alerta.textContent = " mant. vencido";
+      tdNombre.appendChild(alerta);
+    }
+
+    celda(tr, a.categoria);
+
+    const tdEstado = document.createElement("td");
+    const badge = document.createElement("span");
+    // El estado es un valor de una lista cerrada (TextChoices); se filtra de
+    // todos modos para que no pueda alterar el atributo class.
+    const estado = String(a.estado).replace(/[^A-Z_]/g, "");
+    badge.className = "badge badge-" + estado;
+    badge.textContent = estado.replace("_", " ");
+    tdEstado.appendChild(badge);
+    tr.appendChild(tdEstado);
+
+    celda(tr, a.horas_uso);
+
+    const tdTarifa = celda(tr, dinero(a.tarifa_diaria));
+    if (PUEDE_EDITAR) {
+      const boton = document.createElement("button");
+      boton.className = "btn sec";
+      boton.style.cssText = "padding:.1rem .45rem; font-size:.75rem; margin-left:.4rem";
+      boton.textContent = "editar";
+      boton.dataset.editar = a.id;
+      boton.dataset.valor = a.tarifa_diaria;
+      tdTarifa.appendChild(boton);
+    }
+    return tr;
+  }
+
+  function pintar(datos) {
+    const cuerpo = document.getElementById("filas");
+    if (!datos.results.length) {
+      cuerpo.replaceChildren(mensajeFila("Sin resultados.", "muted"));
+    } else {
+      cuerpo.replaceChildren(...datos.results.map(filaActivo));
+    }
+    const pag = document.getElementById("paginacion");
+    pag.style.display = (datos.next || datos.previous) ? "block" : "none";
+    document.getElementById("p-info").textContent = `${datos.results.length} de ${datos.count} activos`;
+    document.getElementById("p-ant").disabled = !datos.previous;
+    document.getElementById("p-sig").disabled = !datos.next;
+    pag.dataset.ant = datos.previous || "";
+    pag.dataset.sig = datos.next || "";
+  }
+
+  async function cargar(url) {
+    mostrarAviso("");
+    try {
+      urlActual = url || urlActual;
+      const r = await api(urlActual);
+      if (!r.ok) throw new Error(`La API respondió ${r.status}`);
+      pintar(await r.json());
+    } catch (e) {
+      mostrarAviso(e.message);
+      document.getElementById("filas").replaceChildren(
+        mensajeFila("No se pudo cargar la lista.", "alerta")
+      );
+    }
+  }
+
+  // 3. Operación de escritura: PATCH de la tarifa. Modifica la fila en PostgreSQL/RDS.
+  async function editarTarifa(id, actual) {
+    const valor = prompt("Nueva tarifa diaria (CLP):", actual);
+    if (valor === null) return;
+    const r = await api(`/api/activos/${id}/`, {
+      method: "PATCH",
+      body: JSON.stringify({tarifa_diaria: valor}),
+    });
+    const cuerpo = await r.json().catch(() => ({}));
+    if (r.ok) {
+      anotar(`Tarifa del activo ${cuerpo.codigo} guardada: ${dinero(cuerpo.tarifa_diaria)}`);
+      mostrarAviso("");
+      cargar();
+    } else if (r.status === 403) {
+      mostrarAviso("403 Forbidden: tu grupo no tiene el permiso para modificar activos.");
+    } else {
+      mostrarAviso("La API rechazó el cambio: " + JSON.stringify(cuerpo));
+    }
+  }
+
+  document.getElementById("f-buscar").addEventListener("click", () => {
+    const p = new URLSearchParams();
+    const q = document.getElementById("f-q").value.trim();
+    const estado = document.getElementById("f-estado").value;
+    if (q) p.set("q", q);
+    if (estado) p.set("estado", estado);
+    cargar("/api/activos/" + (p.toString() ? "?" + p : ""));
+  });
+  document.getElementById("f-q").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") document.getElementById("f-buscar").click();
+  });
+  document.getElementById("p-ant").addEventListener("click", () => cargar(document.getElementById("paginacion").dataset.ant));
+  document.getElementById("p-sig").addEventListener("click", () => cargar(document.getElementById("paginacion").dataset.sig));
+  document.getElementById("filas").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-editar]");
+    if (b) editarTarifa(b.dataset.editar, b.dataset.valor);
+  });
+
+  cargar();
+})();
+</script>
+{% endblock %}
