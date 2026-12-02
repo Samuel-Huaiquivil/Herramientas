@@ -26,6 +26,11 @@ class Command(BaseCommand):
         self.fila("NAME", cfg["NAME"])
         self.fila("USER", cfg["USER"])
         self.fila("contraseña", "definida" if cfg["PASSWORD"] else self.style.ERROR("VACÍA"))
+        origen = getattr(settings, "DB_CREDENCIALES_DESDE", "(desconocido)")
+        if "Secrets Manager" in origen:
+            self.stdout.write(f"  {'origen credenciales':<22}: " + self.style.SUCCESS(origen))
+        else:
+            self.fila("origen credenciales", origen)
         self.fila("sslmode", cfg.get("OPTIONS", {}).get("sslmode", "(sin definir)"))
         self.fila("sslrootcert", cfg.get("OPTIONS", {}).get("sslrootcert", "(sin definir)"))
 

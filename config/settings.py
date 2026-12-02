@@ -86,12 +86,38 @@ _ca = os.getenv("DB_SSLROOTCERT", "").strip()
 if _ca:
     DB_OPCIONES["sslrootcert"] = _ca
 
+# Credenciales: si DB_SECRET_ARN está definido, se leen de AWS Secrets Manager
+# (sin claves de acceso: boto3 usa el perfil de instancia de la EC2). Si no,
+# salen del .env, que es lo que ocurre en desarrollo local.
+DB_USUARIO = os.getenv("DB_USER", "postgres")
+DB_CLAVE = os.getenv("DB_PASSWORD", "")
+DB_SECRET_ARN = os.getenv("DB_SECRET_ARN", "").strip()
+DB_CREDENCIALES_DESDE = ".env"
+
+if DB_SECRET_ARN:
+    from .secretos import ErrorSecreto, leer_secreto
+
+    try:
+        _secreto = leer_secreto(DB_SECRET_ARN)
+        DB_USUARIO = _secreto.get("username") or DB_USUARIO
+        DB_CLAVE = _secreto.get("password") or DB_CLAVE
+        DB_CREDENCIALES_DESDE = f"AWS Secrets Manager ({DB_SECRET_ARN})"
+    except ErrorSecreto as e:
+        # Si hay respaldo en el .env seguimos; si no, es mejor fallar ahora y
+        # fuerte que arrancar y morir en la primera consulta.
+        if DB_CLAVE:
+            DB_CREDENCIALES_DESDE = f".env (falló el secreto: {e})"
+        else:
+            raise ImproperlyConfigured(
+                f"No se pudo leer DB_SECRET_ARN y no hay DB_PASSWORD de respaldo. {e}"
+            )
+
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
         "NAME": os.getenv("DB_NAME", "herramientas"),
-        "USER": os.getenv("DB_USER", "postgres"),
-        "PASSWORD": os.getenv("DB_PASSWORD", ""),
+        "USER": DB_USUARIO,
+        "PASSWORD": DB_CLAVE,
         "HOST": os.getenv("DB_HOST", "localhost"),
         "PORT": os.getenv("DB_PORT", "5432"),
         "OPTIONS": DB_OPCIONES,
