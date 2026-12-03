@@ -1,0 +1,24 @@
+# /etc/systemd/system/respaldo-rds.timer
+#
+# POR QUÉ UN TEMPORIZADOR Y NO CRON:
+# cron no puede expresar "cada 7 horas". Un "0 */7 * * *" dispara a las 00:00,
+# 07:00, 14:00 y 21:00, y de ahí salta solo 3 horas hasta las 00:00 del día
+# siguiente, porque 24 no es divisible por 7. El intervalo real no sería
+# constante.
+#
+# OnUnitActiveSec=7h sí es un intervalo real: cuenta 7 horas desde la última
+# ejecución, sin importar la hora del día.
+[Unit]
+Description=Ejecutar un snapshot de RDS cada 7 horas
+
+[Timer]
+# Primera ejecución 10 minutos después de arrancar la máquina
+OnBootSec=10min
+# Y después, cada 7 horas contadas desde la ejecución anterior
+OnUnitActiveSec=7h
+# Si la máquina estuvo apagada y se perdió una ejecución, hacerla al arrancar
+Persistent=true
+Unit=respaldo-rds.service
+
+[Install]
+WantedBy=timers.target

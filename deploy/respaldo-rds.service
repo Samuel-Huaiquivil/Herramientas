@@ -1,0 +1,13 @@
+# /etc/systemd/system/respaldo-rds.service
+# Lo dispara respaldo-rds.timer; no se habilita por sí mismo.
+[Unit]
+Description=Snapshot manual de RDS
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/herramientas
+Environment=AWS_REGION=us-east-1
+ExecStart=/bin/bash /home/ubuntu/herramientas/deploy/respaldo_rds.sh herramientas-db 4
