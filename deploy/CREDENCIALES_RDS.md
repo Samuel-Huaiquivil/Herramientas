@@ -77,6 +77,13 @@ arquitectura de producción. Si quieres implementar la C, dime y la dejo lista.
 
 ### 3. Configurar el `.env` de la EC2 (Fase 3c)
 
+> **Esto no funciona en tu equipo local, y no es un error.** `DB_SECRET_ARN`
+> necesita tres cosas que tu PC no tiene: credenciales de AWS (vienen del perfil
+> de instancia de la EC2), acceso de red a RDS (el Security Group lo bloquea a
+> propósito) y que la contraseña del secreto sirva para la base a la que te
+> conectas (en local es tu PostgreSQL, que tiene otra). En tu `.env` local deja
+> `DB_SECRET_ARN` vacío y usa `DB_USER` y `DB_PASSWORD`.
+
 ```ini
 DB_NAME=herramientas
 DB_HOST=herramientas-db.xxxx.us-east-1.rds.amazonaws.com
@@ -95,7 +102,8 @@ es el mismo rol que vamos a usar para S3.
 ### 4. Verificar
 
 ```bash
-python manage.py verificar_db
+python manage.py verificar_secreto   # diagnostica la lectura del secreto
+python manage.py verificar_db        # muestra el origen de las credenciales
 ```
 
 En la sección 1 debe decir:

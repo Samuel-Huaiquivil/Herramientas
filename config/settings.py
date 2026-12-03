@@ -103,13 +103,28 @@ if DB_SECRET_ARN:
         DB_CLAVE = _secreto.get("password") or DB_CLAVE
         DB_CREDENCIALES_DESDE = f"AWS Secrets Manager ({DB_SECRET_ARN})"
     except ErrorSecreto as e:
-        # Si hay respaldo en el .env seguimos; si no, es mejor fallar ahora y
-        # fuerte que arrancar y morir en la primera consulta.
+        # Si hay respaldo en el .env seguimos (avisando en stderr, para que no
+        # pase inadvertido); si no, es mejor fallar ahora y fuerte que arrancar
+        # y morir en la primera consulta.
         if DB_CLAVE:
-            DB_CREDENCIALES_DESDE = f".env (falló el secreto: {e})"
+            import sys
+
+            print(
+                f"AVISO: no se pudo leer DB_SECRET_ARN, se usa DB_PASSWORD del .env.\n"
+                f"       Motivo: {e}\n"
+                f"       Diagnóstico: python manage.py verificar_secreto",
+                file=sys.stderr,
+            )
+            DB_CREDENCIALES_DESDE = ".env (el secreto falló)"
         else:
             raise ImproperlyConfigured(
-                f"No se pudo leer DB_SECRET_ARN y no hay DB_PASSWORD de respaldo. {e}"
+                "No se pudo leer DB_SECRET_ARN y no hay DB_PASSWORD de respaldo.\n"
+                f"  Motivo: {e}\n"
+                "  Si estás en tu equipo local: DB_SECRET_ARN no funciona ahí (no hay\n"
+                "  credenciales de AWS ni acceso a RDS). Déjalo vacío y usa DB_USER y\n"
+                "  DB_PASSWORD con tu PostgreSQL local.\n"
+                "  Si estás en la EC2: ejecuta 'python manage.py verificar_secreto'\n"
+                "  para ver en qué paso falla."
             )
 
 DATABASES = {
@@ -151,14 +166,55 @@ USE_TZ = True
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# Archivos estáticos: los sirve WhiteNoise desde gunicorn (sin configurar nginx para eso)
+# --- Archivos estáticos y de aplicación (Actividad 6) ---
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
-if not DEBUG:
+MEDIA_URL = "media/"
+MEDIA_ROOT = BASE_DIR / "media"
+
+# Si hay bucket definido, todo va a S3. Si no, se mantiene el comportamiento
+# anterior (disco local + WhiteNoise), para que el desarrollo local no cambie.
+AWS_STORAGE_BUCKET_NAME = os.getenv("AWS_STORAGE_BUCKET_NAME", "").strip()
+
+if AWS_STORAGE_BUCKET_NAME:
+    # Nada de access_key ni secret_key: django-storages cae en la sesión por
+    # defecto de boto3, que en la EC2 toma el perfil de instancia (LabRole).
+    # Así no hay credenciales de AWS en ningún archivo del servidor.
+    _S3_COMUN = {
+        "bucket_name": AWS_STORAGE_BUCKET_NAME,
+        "region_name": os.getenv("AWS_REGION", "us-east-1"),
+        # default_acl None = objeto privado. Tiene que ser None porque el bucket
+        # usa "Bucket owner enforced": las ACLs están deshabilitadas y enviar
+        # una daría error.
+        "default_acl": None,
+        # querystring_auth True = cada URL se firma y caduca. Es el "mecanismo
+        # controlado" que pide la actividad: el bucket permanece privado y
+        # Block Public Access queda activo en sus cuatro opciones.
+        "querystring_auth": True,
+        "querystring_expire": int(os.getenv("AWS_S3_URL_EXPIRE", "3600")),
+    }
+    STORAGES = {
+        # Archivos de la aplicación (subidas). file_overwrite False para no
+        # pisar un archivo existente que tenga el mismo nombre.
+        "default": {
+            "BACKEND": "storages.backends.s3.S3Storage",
+            "OPTIONS": {**_S3_COMUN, "location": "media", "file_overwrite": False},
+        },
+        # Estáticos (CSS, JS, el admin de Django). Se suben con collectstatic.
+        "staticfiles": {
+            "BACKEND": "storages.backends.s3.S3Storage",
+            "OPTIONS": {**_S3_COMUN, "location": "static", "file_overwrite": True},
+        },
+    }
+    ALMACENAMIENTO = f"S3 privado con URLs prefirmadas (bucket: {AWS_STORAGE_BUCKET_NAME})"
+elif not DEBUG:
     STORAGES = {
         "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
         "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
     }
+    ALMACENAMIENTO = "disco local de la EC2, servido por WhiteNoise"
+else:
+    ALMACENAMIENTO = "disco local (runserver)"
 
 # --- Autenticación y sesiones ---
 LOGIN_URL = "login"

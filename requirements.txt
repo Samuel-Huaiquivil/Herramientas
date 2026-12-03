@@ -8,3 +8,4 @@ djangorestframework-simplejwt>=5.4,<6
 argon2-cffi>=23.1
 coverage>=7.6
 boto3>=1.35
+django-storages[s3]>=1.14
