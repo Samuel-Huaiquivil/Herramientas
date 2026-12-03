@@ -16,7 +16,11 @@ WorkingDirectory=/home/ubuntu/herramientas
 # variables que ya existen en el entorno. Si systemd inyectara el .env, su
 # copia (leída al activar la unidad) ganaría sobre cualquier cambio posterior,
 # y el ExecStartPre de abajo no serviría de nada.
-ExecStartPre=/home/ubuntu/herramientas/deploy/actualizar_hosts.sh
+# Se invoca con "bash <script>" en vez de ejecutarlo directamente: así no
+# importa el bit de ejecución (git en Windows no lo conserva).
+# El guion inicial (-) hace que un fallo del script no impida arrancar gunicorn:
+# es preferible la app arriba con ALLOWED_HOSTS viejo que la app caída.
+ExecStartPre=-/bin/bash /home/ubuntu/herramientas/deploy/actualizar_hosts.sh
 ExecStart=/home/ubuntu/herramientas/venv/bin/gunicorn config.wsgi:application \
     --workers 3 \
     --bind 127.0.0.1:8000 \

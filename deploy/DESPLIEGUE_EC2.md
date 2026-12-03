@@ -78,6 +78,27 @@ python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 ```
 
+> **Los scripts y el bit de ejecución.** Git en Windows no guarda el permiso
+> de ejecución, así que los `.sh` llegan a la EC2 sin él. No hace falta
+> `chmod` cada vez: **invócalos con `bash`**, que lee el archivo y no necesita
+> ese permiso.
+>
+> ```bash
+> bash deploy/actualizar.sh          # en vez de ./deploy/actualizar.sh
+> ```
+>
+> Y para dejarlo resuelto de raíz, una sola vez en tu PC:
+>
+> ```powershell
+> git update-index --chmod=+x deploy/actualizar.sh
+> git update-index --chmod=+x deploy/actualizar_hosts.sh
+> git commit -m "Marcar los scripts de despliegue como ejecutables"
+> git push
+> ```
+>
+> Eso graba el modo `100755` en el árbol de git, independiente del sistema de
+> archivos, y desde el siguiente `git clone` o `git pull` llegan ejecutables.
+
 > **Una sola fuente de verdad.** Edita siempre en tu PC, haz commit y push, y en
 > la instancia solo `git pull`. Si editas directamente en la EC2, las dos copias
 > se separan y el primer `git pull` te va a pedir resolver conflictos o te va a
