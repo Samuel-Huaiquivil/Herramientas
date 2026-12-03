@@ -20,12 +20,12 @@ export AWS_DEFAULT_REGION="$REGION"
 MARCA=$(date -u +%Y%m%d-%H%M%S)
 NOMBRE="${PREFIJO}-${MARCA}"
 
-estado=$(aws rds describe-db-instances \
+if ! estado=$(aws rds describe-db-instances \
     --db-instance-identifier "$INSTANCIA" \
-    --query 'DBInstances[0].DBInstanceStatus' --output text 2>/dev/null || echo "no-encontrada")
-
-if [ "$estado" = "no-encontrada" ]; then
-    echo "No existe la instancia '$INSTANCIA' en $REGION." >&2
+    --query 'DBInstances[0].DBInstanceStatus' --output text 2>&1); then
+    # $estado contiene aquí el mensaje de error real de la AWS CLI
+    echo "Error al consultar la instancia '$INSTANCIA' en $REGION:" >&2
+    echo "$estado" >&2
     exit 1
 fi
 
