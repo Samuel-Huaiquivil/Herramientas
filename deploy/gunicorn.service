@@ -1,15 +1,30 @@
 # /etc/systemd/system/herramientas.service
 [Unit]
 Description=Gunicorn - Control de Herramientas
-After=network.target postgresql.service
+# network-online, no solo network: al arrancar, settings.py lee el secreto de
+# Secrets Manager, y eso necesita red disponible de verdad.
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 User=ubuntu
 Group=www-data
 WorkingDirectory=/home/ubuntu/herramientas
-EnvironmentFile=/home/ubuntu/herramientas/.env
-ExecStart=/home/ubuntu/herramientas/venv/bin/gunicorn config.wsgi:application --workers 3 --bind 127.0.0.1:8000
+
+# OJO: aquí NO va EnvironmentFile.
+# settings.py ya carga el .env con python-dotenv, y dotenv no sobrescribe
+# variables que ya existen en el entorno. Si systemd inyectara el .env, su
+# copia (leída al activar la unidad) ganaría sobre cualquier cambio posterior,
+# y el ExecStartPre de abajo no serviría de nada.
+ExecStartPre=/home/ubuntu/herramientas/deploy/actualizar_hosts.sh
+ExecStart=/home/ubuntu/herramientas/venv/bin/gunicorn config.wsgi:application \
+    --workers 3 \
+    --bind 127.0.0.1:8000 \
+    --access-logfile - \
+    --error-logfile - \
+    --capture-output
 Restart=always
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target

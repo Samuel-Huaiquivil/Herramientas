@@ -6,6 +6,7 @@ from . import views
 urlpatterns = [
     path("login/", auth_views.LoginView.as_view(), name="login"),
     path("logout/", auth_views.LogoutView.as_view(), name="logout"),
+    path("salud/", views.SaludView.as_view(), name="salud"),
     path("", views.DashboardView.as_view(), name="dashboard"),
     path("activos/", views.ActivoList.as_view(), name="activo_lista"),
     path("activos/nuevo/", views.ActivoCreate.as_view(), name="activo_nuevo"),

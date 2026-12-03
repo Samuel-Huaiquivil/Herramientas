@@ -1,133 +1,264 @@
-> ## ⚠️ OBSOLETO desde la Fase 3
->
-> Esta guía instala PostgreSQL **dentro de la misma EC2**, que es justo lo que
-> la Actividad 5 prohíbe: pide la base separada en RDS.
->
-> - Para la base de datos, usa **`AWS_RDS.md`**.
-> - Los pasos 1 a 7 (sistema, swap, paquetes, usuario, gunicorn, nginx) siguen
->   sirviendo; **sáltate todo lo que instale o configure PostgreSQL local**.
-> - Esta guía se reescribe completa en la Fase 3c, cuando desplegemos contra
->   RDS y S3.
+# Despliegue en EC2 contra RDS y S3
 
-# Despliegue en una sola instancia EC2 (Ubuntu 22.04/24.04)
+La aplicación (Django + gunicorn + nginx) corre en la EC2. La base de datos vive
+en RDS y los archivos en S3. **En esta instancia no se instala PostgreSQL.**
 
-App (Django + gunicorn + nginx) y PostgreSQL conviven en la misma máquina.
-Haz los pasos en orden y no avances hasta que el anterior funcione.
+Requisitos previos: `AWS_RDS.md`, `CREDENCIALES_RDS.md` y `AWS_S3.md` completados.
 
-## 0. En la consola de AWS (antes de conectarte)
-- Instancia `t3.micro` o `t3.small`, Ubuntu LTS, par de claves propio.
-- Security Group: **22** (SSH) solo desde tu IP; **80** y **443** desde cualquier lugar.
-  **No abras el 5432**: la base solo escucha en localhost.
-- Elastic IP (opcional): evita que la IP cambie al reiniciar. Libérala al terminar: cobra si queda sin asociar.
-- Crea una alerta de presupuesto (Billing > Budgets).
+## 1. Lanzar la instancia
 
-## 1. Conectarte
+EC2 → *Launch instance*.
+
+| Campo | Valor |
+|---|---|
+| Name | `herramientas-app` |
+| AMI | Ubuntu Server 24.04 LTS |
+| Instance type | **t3.small** |
+| Key pair | el tuyo |
+| Security group | *Select existing* → **`sg-herramientas-app`** |
+| Storage | 20 GB gp3 |
+| **Advanced details → IAM instance profile** | **`LabInstanceProfile`** |
+
+**El perfil de instancia es el paso que se olvida y el que rompe todo.** Sin él,
+boto3 no tiene credenciales: Django no puede leer el secreto de RDS ni escribir
+en S3. Si ya lanzaste la instancia sin perfil, no hay que recrearla:
+*Actions → Security → Modify IAM role → `LabInstanceProfile` → Update*, y
+reinicia gunicorn después.
+
+Sobre `t3.small`: con `t3.micro` (1 GB) `pip install` y tres workers de gunicorn
+se quedan sin memoria. Si solo tienes micro, crea el swap del paso 3.
+
+## 2. Conectarte
+
 ```bash
 chmod 400 tu-clave.pem
 ssh -i tu-clave.pem ubuntu@IP-PUBLICA
 ```
-Trabaja como `ubuntu` con `sudo`, nunca como root.
 
-## 2. Actualizar el sistema
+Verifica de inmediato que el perfil de instancia esté puesto:
+
+```bash
+TOKEN=$(curl -sX PUT "http://169.254.169.254/latest/api/token" \
+  -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+curl -s -H "X-aws-ec2-metadata-token: $TOKEN" \
+  http://169.254.169.254/latest/meta-data/iam/security-credentials/
+```
+
+Debe imprimir `LabRole`. Si no imprime nada, falta el perfil: vuelve al paso 1.
+
+## 3. Preparar el sistema
+
 ```bash
 sudo apt update && sudo apt upgrade -y
 sudo timedatectl set-timezone America/Santiago
-sudo apt install -y unattended-upgrades      # parches de seguridad automáticos
-sudo reboot                                  # si se actualizó el kernel; vuelve a conectarte
-```
+sudo apt install -y unattended-upgrades
 
-## 3. Swap (solo en `t3.micro`, 1 GB de RAM)
-PostgreSQL + gunicorn + pip en la misma máquina pueden quedarse sin memoria.
-```bash
+# Solo en t3.micro:
 sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile
 sudo mkswap /swapfile && sudo swapon /swapfile
 echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-free -h
 ```
 
-## 4. Paquetes
 ```bash
-sudo apt install -y python3-venv python3-pip postgresql nginx git
-```
-No uses `ufw`: el Security Group ya filtra los puertos (si lo activas sin permitir el 22, te quedas afuera).
-
-## 5. Base de datos (local a la instancia)
-```bash
-sudo -u postgres psql <<'SQL'
-CREATE USER herramientas WITH PASSWORD 'pon-una-clave-larga';
-CREATE DATABASE herramientas OWNER herramientas;
-SQL
+sudo apt install -y python3-venv python3-pip nginx git postgresql-client
 ```
 
-## 6. Código y entorno
+`postgresql-client` es solo el cliente `psql`, para poder inspeccionar RDS a
+mano. **No instales `postgresql`**: eso levantaría un servidor local y sería
+justo lo que la Actividad 5 prohíbe.
+
+No uses `ufw`: el Security Group ya filtra los puertos, y si lo activas sin
+permitir el 22 te quedas fuera de la instancia.
+
+## 4. Traer el código
+
 ```bash
 cd ~ && git clone <URL-de-tu-repo> herramientas && cd herramientas
 python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env && nano .env && chmod 600 .env
 ```
-En `.env` (producción):
-```
-DJANGO_DEBUG=False
-DJANGO_SECRET_KEY=<python -c "import secrets; print(secrets.token_urlsafe(50))">
-DJANGO_ALLOWED_HOSTS=<IP-publica-o-dominio>
-DJANGO_HTTPS=False          # True cuando tengas certificado
-DB_NAME=herramientas
-DB_USER=herramientas
-DB_PASSWORD=pon-una-clave-larga
-DB_HOST=localhost
-```
-Si el repo no trae migraciones (`inventario/migrations/0001_initial.py`), genéralas en tu PC,
-haz commit y push; en la instancia solo se ejecuta `migrate`.
 
-## 7. Inicializar Django
+> **Una sola fuente de verdad.** Edita siempre en tu PC, haz commit y push, y en
+> la instancia solo `git pull`. Si editas directamente en la EC2, las dos copias
+> se separan y el primer `git pull` te va a pedir resolver conflictos o te va a
+> borrar los cambios. Si ya tocaste archivos allá, sácalos antes de seguir:
+> `git diff > ~/cambios-ec2.patch`.
+
+## 5. El bundle de CAs de RDS
+
+```bash
+sudo curl -o /etc/ssl/certs/rds-global-bundle.pem \
+  https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
+ls -l /etc/ssl/certs/rds-global-bundle.pem
+```
+
+Sin este archivo, `sslmode=verify-full` falla: no hay contra qué validar el
+certificado de RDS.
+
+## 6. El `.env`
+
+```bash
+nano .env
+```
+
+Pega esto, reemplazando lo que va entre `<>`:
+
+```ini
+DJANGO_DEBUG=False
+DJANGO_SECRET_KEY=<pega el valor generado abajo>
+DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1
+DJANGO_HOSTS_EXTRA=
+DJANGO_CSRF_TRUSTED_ORIGINS=
+DJANGO_HTTPS=False
+
+DB_NAME=herramientas
+DB_HOST=<endpoint-de-rds>.us-east-1.rds.amazonaws.com
+DB_PORT=5432
+DB_SECRET_ARN=<arn-del-secreto>
+AWS_REGION=us-east-1
+DB_SSLMODE=verify-full
+DB_SSLROOTCERT=/etc/ssl/certs/rds-global-bundle.pem
+DB_CONN_MAX_AGE=60
+
+AWS_STORAGE_BUCKET_NAME=<tu-bucket>
+AWS_S3_URL_EXPIRE=3600
+```
+
+La clave secreta:
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(50))"
+```
+
+Y los permisos, que importan:
+
+```bash
+chmod 600 .env
+ls -l .env        # debe decir -rw------- ubuntu ubuntu
+```
+
+Fíjate en lo que **no** está: `DB_USER` ni `DB_PASSWORD`. Salen del secreto.
+`DJANGO_ALLOWED_HOSTS` lo sobrescribe `actualizar_hosts.sh` en cada arranque, así
+que da igual qué pongas ahí.
+
+`DJANGO_HOSTS_EXTRA` queda vacío por ahora; en la Fase 3d irá el dominio de API
+Gateway, que sí es estable.
+
+## 7. Verificar la conexión antes de migrar
+
+```bash
+python manage.py verificar_secreto
+python manage.py verificar_db
+```
+
+`verificar_secreto` debe llegar hasta "El secreto trae username y password".
+`verificar_db` debe mostrar `origen credenciales: AWS Secrets Manager (...)`,
+la IP del servidor (distinta de la de la EC2) y `conexión cifrada: True`.
+
+**Guarda esa salida: es la evidencia de la Actividad 5.** Si algo falla, los dos
+comandos dicen en qué paso y qué permiso falta. No sigas hasta que ambos pasen.
+
+## 8. Inicializar la base
+
 ```bash
 python manage.py migrate
-python manage.py collectstatic --noinput
 python manage.py crear_grupos
 python manage.py createsuperuser
 ```
-No uses `crear_demo` aquí (se niega a correr con DEBUG apagado).
-Entra a `/admin/`, crea usuarios y asígnales un grupo (Administrador / Bodega / Consulta).
-Para que alguien entre al admin marca "Es staff".
 
-## 8. gunicorn + nginx
+`crear_demo` no corre aquí: se niega con `DEBUG=False`, a propósito. Los usuarios
+se crean en `/admin/` y se les asigna un grupo (Administrador / Bodega /
+Consulta); para que alguien entre al admin, márcalo como staff.
+
+## 9. Subir los estáticos a S3
+
+```bash
+python manage.py collectstatic --noinput
+python manage.py s3_demo
+```
+
+Unos 130 archivos, alrededor de un minuto. `s3_demo` es la evidencia de la
+Actividad 6. Si responde `AccessDenied`, es el perfil de instancia: vuelve al
+paso 2.
+
+## 10. gunicorn y nginx
+
 ```bash
 sudo cp deploy/gunicorn.service /etc/systemd/system/herramientas.service
 sudo systemctl daemon-reload && sudo systemctl enable --now herramientas
+sudo systemctl status herramientas --no-pager
+
 sudo cp deploy/nginx.conf /etc/nginx/sites-available/herramientas
-sudo ln -s /etc/nginx/sites-available/herramientas /etc/nginx/sites-enabled/
+sudo ln -sf /etc/nginx/sites-available/herramientas /etc/nginx/sites-enabled/
 sudo rm -f /etc/nginx/sites-enabled/default
 sudo nginx -t && sudo systemctl restart nginx
 ```
-Ajusta `User` y rutas en el `.service` si tu usuario no es `ubuntu`.
 
-## 9. Probar (de adentro hacia afuera)
+La unidad ejecuta `actualizar_hosts.sh` antes de gunicorn, así que
+`DJANGO_ALLOWED_HOSTS` se pone al día solo en cada arranque.
+
+## 11. Probar de adentro hacia afuera
+
+Este orden importa: cada paso descarta una capa.
+
 ```bash
-sudo systemctl status herramientas
-curl -I http://127.0.0.1:8000/login/     # gunicorn responde 200
-curl -I http://localhost/login/          # nginx responde 200
+curl -s http://127.0.0.1:8000/salud/        # gunicorn directo
+curl -s http://127.0.0.1/salud/             # a través de nginx
 ```
-Luego abre `http://IP-PUBLICA/login/` en el navegador.
 
-## 10. HTTPS (cuando tengas un dominio apuntando a la instancia)
+Las dos deben devolver `{"estado": "ok", "base_de_datos": "ok"}`. Si la primera
+funciona y la segunda no, el problema es nginx. Si ninguna, es gunicorn:
+
 ```bash
-sudo apt install -y certbot python3-certbot-nginx
-sudo certbot --nginx -d tu-dominio.com
+journalctl -u herramientas -n 50 --no-pager
 ```
-Luego en `.env`: `DJANGO_HTTPS=True`, `DJANGO_ALLOWED_HOSTS=tu-dominio.com`,
-`DJANGO_CSRF_TRUSTED_ORIGINS=https://tu-dominio.com`, y `sudo systemctl restart herramientas`.
 
-## 11. Mantención
-- Actualizar la app tras cada `git push`: `bash deploy/actualizar.sh`
-- Actualizar el sistema de vez en cuando: paso 2.
-- Respaldo de la base: `pg_dump -U herramientas -h localhost herramientas > respaldo.sql`
-  (descárgalo con `scp`; si quieres, saca también una snapshot del volumen EBS).
+Después, desde tu navegador: `http://IP-PUBLICA/salud/` y luego
+`http://IP-PUBLICA/login/`.
 
-## Errores típicos
-- 5432 abierto al mundo, `DEBUG=True` en producción o `.env` subido a git.
-- 400 Bad Request -> falta tu host en `DJANGO_ALLOWED_HOSTS`.
-- 502 Bad Gateway -> gunicorn caído: `journalctl -u herramientas -e`.
-- Login que falla tras activar HTTPS -> revisa `DJANGO_CSRF_TRUSTED_ORIGINS`.
-- Proceso "Killed" al instalar o arrancar -> falta memoria: crea el swap (paso 3).
-- Logs de nginx: `sudo tail -f /var/log/nginx/error.log`
+**Y la prueba que cierra la Actividad 1:** entra a `/activos/`, abre el panel
+"Registro de llamadas a la API" y edita una tarifa. Vas a ver
+`POST /api/token/session/ → 200`, `GET /api/activos/ → 200`,
+`PATCH /api/activos/N/ → 200`. Eso demuestra la cadena completa: frontend →
+API con JWT → RDS. Confírmalo en la base:
+
+```bash
+python manage.py shell -c "from inventario.models import Activo; print(Activo.objects.values_list('codigo','tarifa_diaria'))"
+```
+
+## 12. Después de cada apagado del laboratorio
+
+La IP pública cambia, el endpoint de RDS no.
+
+```bash
+ssh -i tu-clave.pem ubuntu@LA-IP-NUEVA
+cd herramientas && source venv/bin/activate
+sudo systemctl restart herramientas     # actualiza ALLOWED_HOSTS solo
+python manage.py verificar_db           # confirma que RDS sigue respondiendo
+```
+
+Si RDS también quedó detenido, arráncalo desde la consola y espera unos minutos.
+
+## 13. Errores típicos
+
+| Síntoma | Causa |
+|---|---|
+| `ImproperlyConfigured: No se pudo leer DB_SECRET_ARN` | Falta el perfil de instancia (paso 2) o caducó la sesión del lab |
+| `AccessDenied` en S3 | Lo mismo: perfil de instancia |
+| `400 Bad Request` en todo | El host no está en `ALLOWED_HOSTS`: `sudo systemctl restart herramientas` |
+| `502 Bad Gateway` | gunicorn caído: `journalctl -u herramientas -e` |
+| Cuelga al conectar a la base | El Security Group `sg-herramientas-db` no apunta a `sg-herramientas-app` |
+| `could not get server certificate` | Falta el bundle de CAs (paso 5) |
+| `database "herramientas" does not exist` | Faltó *Initial database name* al crear RDS. Créala: `psql -h <endpoint> -U <master> -d postgres -c 'CREATE DATABASE herramientas'` |
+| Proceso `Killed` | Falta memoria: swap (paso 3) o sube a `t3.small` |
+| El CSS se ve roto tras una hora | Las URLs prefirmadas de S3 caducaron. Recarga (es esperado) |
+
+## Lo que cambia en la Fase 3d (API Gateway)
+
+Cuando pongamos API Gateway delante:
+
+- `DJANGO_HOSTS_EXTRA` = el dominio de API Gateway (estable, no cambia)
+- `DJANGO_CSRF_TRUSTED_ORIGINS` = `https://<dominio-de-api-gateway>`
+- `DJANGO_HTTPS` **sigue en False**: API Gateway termina el TLS, y si activas
+  `SECURE_SSL_REDIRECT` sin que nginx reciba `X-Forwarded-Proto: https`, Django
+  entra en un bucle de redirecciones

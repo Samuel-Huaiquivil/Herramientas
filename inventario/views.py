@@ -1,6 +1,8 @@
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
+from django.db import connection
 from django.db.models import Count, Q
+from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse_lazy
 from django.views import View
@@ -13,6 +15,27 @@ from .models import Activo, ErrorNegocio, Estado, PlanMantenimiento, Prestamo
 
 class Permiso(LoginRequiredMixin, PermissionRequiredMixin):
     """Exige sesión iniciada y el permiso indicado en permission_required (403 si no lo tiene)."""
+
+
+class SaludView(View):
+    """Comprobación de estado, sin autenticación.
+
+    Sirve para verificar la cadena nginx -> gunicorn -> RDS sin tener que
+    iniciar sesión, y para probar la integración con API Gateway (Actividad 4).
+    Devuelve lo mínimo a propósito: un endpoint público no debe revelar
+    versiones, rutas ni mensajes de error.
+    """
+
+    def get(self, request):
+        datos = {"estado": "ok"}
+        try:
+            connection.ensure_connection()
+        except Exception:
+            datos["estado"] = "degradado"
+            datos["base_de_datos"] = "sin conexión"
+            return JsonResponse(datos, status=503)
+        datos["base_de_datos"] = "ok"
+        return JsonResponse(datos)
 
 
 class DashboardView(LoginRequiredMixin, TemplateView):
